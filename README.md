@@ -2,7 +2,7 @@
 
 **Ship It Demo — Provider Repository**
 
-Part of the [Zekt](https://zekt.io) "Ship It 🚀" live deploy demo (Spec 030).
+Part of the [Zekt](https://www.zekt.dev) "Ship It 🚀" live deploy demo (Spec 030).
 
 ## Purpose
 

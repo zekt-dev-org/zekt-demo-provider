@@ -208,7 +208,7 @@ jobs:
                 <p style="font-size:18px; color:#ccc; margin-bottom:28px; line-height:1.6;">{message}</p>
                 <div class="badge">Deployed via Zekt 🚀</div>
                 <p class="footer">Correlation: {correlation} &middot; {timestamp}<br>
-                  <a href="https://zekt.io">Learn about Zekt &rarr;</a></p>
+                  <a href="https://www.zekt.dev">Learn about Zekt &rarr;</a></p>
               </div>"""
 
           elif template == "status-badge":
@@ -224,7 +224,7 @@ jobs:
                 <p style="font-size:14px; color:#aaa; margin-bottom:20px;">{message}</p>
                 <div class="badge">Deployed via Zekt 🚀</div>
                 <p class="footer">Correlation: {correlation}<br>
-                  <a href="https://zekt.io">Learn about Zekt &rarr;</a></p>
+                  <a href="https://www.zekt.dev">Learn about Zekt &rarr;</a></p>
               </div>"""
 
           elif template == "team-card":
@@ -241,7 +241,7 @@ jobs:
                   <div class="badge">Deployed via Zekt 🚀</div>
                 </div>
                 <p class="footer">Correlation: {correlation} &middot; {timestamp}<br>
-                  <a href="https://zekt.io">Learn about Zekt &rarr;</a></p>
+                  <a href="https://www.zekt.dev">Learn about Zekt &rarr;</a></p>
               </div>"""
           else:
               body_html = "<p>Unknown template</p>"
