@@ -1,5 +1,8 @@
 name: "Ship It - Build Page"
 
+# Started by the live demo on https://www.zekt.dev/zekt-demo.html. It builds a small web page from what the visitor
+# chose and sends it, as one event, to Zekt. It has no access to the repository that publishes the page.
+
 on:
   workflow_dispatch:
     inputs:
@@ -7,350 +10,63 @@ on:
         description: "Template: landing-page, status-badge, team-card"
         required: true
       zektDemoUserName:
-        description: "User's name"
+        description: "The visitor's name"
         required: true
       zektDemoMessage:
-        description: "User's message"
+        description: "The message on the page"
         required: true
       zektDemoTheme:
-        description: "Color theme: ocean, sunset, forest, midnight, coral"
+        description: "Colour theme: ocean, sunset, forest, midnight, coral"
         required: true
       zektCorrelationId:
-        description: "Zekt correlation ID"
+        description: "The demo's id"
         required: true
+
+permissions:
+  id-token: write # zekt-action and the progress reports identify this run with GitHub's OIDC token
+  contents: read
 
 jobs:
   build-page:
     runs-on: ubuntu-latest
-    permissions:
-      id-token: write   # Required for OIDC authentication with zekt-action
-      contents: read
+    timeout-minutes: 5
+    # Text from outside reaches a script only through the environment. Written as an expression inside `run:`, a quote
+    # in it would become part of the script.
+    env:
+      WORKFLOW: provider
+      TOTAL_STEPS: 5
+      DEMO_API: ${{ vars.ZEKT_DEMO_API }}
+      CORRELATION_ID: ${{ inputs.zektCorrelationId }}
+      TEMPLATE: ${{ inputs.zektDemoTemplate }}
+      THEME: ${{ inputs.zektDemoTheme }}
+      USER_NAME: ${{ inputs.zektDemoUserName }}
+      MESSAGE: ${{ inputs.zektDemoMessage }}
     steps:
-      # Spec 119, 4.8 — the Zekt demo API authenticates progress reports with the GitHub
-      # Actions OIDC token. It used to accept any caller quoting a correlation id, and that id
-      # is public: it is echoed below, shown in this run's inputs, and printed on the deployed
-      # page. The OIDC token is minted per run and masked immediately — never let it reach a
-      # log, or this is back where it started.
-      - name: Mint Zekt OIDC token
-        shell: bash
-        run: |
-          RESPONSE=$(curl -sSL \
-            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=api://zekt" || echo '')
-          TOKEN=$(echo "$RESPONSE" | jq -r '.value // empty' 2>/dev/null || echo '')
-          if [ -z "$TOKEN" ]; then
-            echo "::warning::Could not mint a Zekt OIDC token; progress reports will be unauthenticated."
-          else
-            echo "::add-mask::$TOKEN"
-            echo "ZEKT_OIDC_TOKEN=$TOKEN" >> "$GITHUB_ENV"
-            echo "🔑 Zekt OIDC token minted"
-          fi
-
-
-      - name: Checkout repository
+      - name: Check out this repository
         uses: actions/checkout@v4
 
-      # ── Step 1: Receive & report ──────────────────────────────────────
-      - name: "Step 1: Receive build config"
+      - name: "Step 1: Receive the visitor's choices"
+        run: node .github/scripts/report-progress.mjs 1 in_progress "Received your choices"
+
+      - name: "Steps 2 and 3: Check them and build the page"
+        id: page
         run: |
-          echo "📦 Received build config"
-          echo "  Template: ${{ inputs.zektDemoTemplate }}"
-          echo "  Name:     ${{ inputs.zektDemoUserName }}"
-          echo "  Message:  ${{ inputs.zektDemoMessage }}"
-          echo "  Theme:    ${{ inputs.zektDemoTheme }}"
-          echo "  Correlation: ${{ inputs.zektCorrelationId }}"
+          node .github/scripts/build-page.mjs
+          node .github/scripts/report-progress.mjs 3 in_progress "Built your page"
 
-          DEMO_API="${{ vars.ZEKT_DEMO_API }}"
-          echo "📡 ZEKT_DEMO_API = '${DEMO_API:-<NOT SET>}'"
-          if [ -z "$DEMO_API" ]; then
-            echo "::warning::ZEKT_DEMO_API variable is not set! Progress reporting will not work."
-          else
-            HTTP_CODE=$(curl -s -o /tmp/curl_response.txt -w "%{http_code}" -X POST "${DEMO_API}/api/demo/progress" \
-              -H "Content-Type: application/json" \
-              -H "Authorization: Bearer ${ZEKT_OIDC_TOKEN}" \
-              -d '{
-                "correlationId": "${{ inputs.zektCorrelationId }}",
-                "workflow": "provider",
-                "step": 1,
-                "totalSteps": 5,
-                "status": "in_progress",
-                "message": "Build config received",
-                "runId": ${{ github.run_id }},
-                "runUrl": "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-              }') || HTTP_CODE="000"
-            echo "📡 Progress report: HTTP $HTTP_CODE"
-            cat /tmp/curl_response.txt 2>/dev/null && echo
-            if [ "$HTTP_CODE" != "200" ]; then
-              echo "::warning::Progress report failed with HTTP $HTTP_CODE"
-            fi
-          fi
-
-      # ── Step 2: Validate ──────────────────────────────────────────────
-      - name: "Step 2: Validate & sanitize"
-        run: |
-          echo "🔍 Validating inputs..."
-          sleep 1
-
-          DEMO_API="${{ vars.ZEKT_DEMO_API }}"
-
-          report_progress() {
-            local JSON_BODY="$1"
-            if [ -z "$DEMO_API" ]; then
-              echo "::warning::ZEKT_DEMO_API not set — skipping progress report"
-              return
-            fi
-            HTTP_CODE=$(curl -s -o /tmp/curl_response.txt -w "%{http_code}" -X POST "${DEMO_API}/api/demo/progress" \
-              -H "Content-Type: application/json" \
-              -H "Authorization: Bearer ${ZEKT_OIDC_TOKEN}" \
-              -d "$JSON_BODY") || HTTP_CODE="000"
-            echo "📡 Progress report: HTTP $HTTP_CODE"
-            cat /tmp/curl_response.txt 2>/dev/null && echo
-            if [ "$HTTP_CODE" != "200" ]; then
-              echo "::warning::Progress report failed with HTTP $HTTP_CODE"
-            fi
-          }
-
-          TEMPLATE="${{ inputs.zektDemoTemplate }}"
-          if [[ ! "$TEMPLATE" =~ ^(landing-page|status-badge|team-card)$ ]]; then
-            echo "❌ Invalid template: $TEMPLATE"
-            report_progress '{
-              "correlationId": "${{ inputs.zektCorrelationId }}",
-              "workflow": "provider",
-              "step": 2,
-              "totalSteps": 5,
-              "status": "failed",
-              "message": "Invalid template: '"$TEMPLATE"'"
-            }'
-            exit 1
-          fi
-
-          THEME="${{ inputs.zektDemoTheme }}"
-          if [[ ! "$THEME" =~ ^(ocean|sunset|forest|midnight|coral)$ ]]; then
-            echo "❌ Invalid theme: $THEME"
-            report_progress '{
-              "correlationId": "${{ inputs.zektCorrelationId }}",
-              "workflow": "provider",
-              "step": 2,
-              "totalSteps": 5,
-              "status": "failed",
-              "message": "Invalid theme: '"$THEME"'"
-            }'
-            exit 1
-          fi
-
-          echo "✅ Inputs valid"
-
-          report_progress '{
-            "correlationId": "${{ inputs.zektCorrelationId }}",
-            "workflow": "provider",
-            "step": 2,
-            "totalSteps": 5,
-            "status": "in_progress",
-            "message": "Inputs validated ✅"
-          }'
-
-      # ── Step 3: Generate HTML ─────────────────────────────────────────
-      - name: "Step 3: Generate HTML page"
-        id: generate
-        run: |
-          echo "🏗️ Generating HTML page..."
-          sleep 2
-
-          python3 << 'PYEOF'
-          import base64, json, os, html as html_mod
-
-          template = os.environ.get("TEMPLATE", "landing-page")
-          name = html_mod.escape(os.environ.get("NAME", "Anonymous"))
-          message = html_mod.escape(os.environ.get("MESSAGE", "Hello from Zekt!"))
-          theme = os.environ.get("THEME", "ocean")
-          correlation = os.environ.get("CORRELATION", "unknown")
-
-          from datetime import datetime, timezone
-          timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-          # Theme color maps
-          themes = {
-              "ocean":    ("#0077b6", "#00b4d8", "#001219"),
-              "sunset":   ("#e63946", "#f4a261", "#1a0a00"),
-              "forest":   ("#2d6a4f", "#52b788", "#0a1a0f"),
-              "midnight": ("#4361ee", "#7209b7", "#0a0a1a"),
-              "coral":    ("#ff6b6b", "#ffa07a", "#1a0a0a"),
-          }
-          primary, secondary, bg = themes.get(theme, themes["ocean"])
-
-          # Shared styles
-          shared_styles = f"""
-            * {{ margin:0; padding:0; box-sizing:border-box; }}
-            body {{
-              font-family:'Inter','Segoe UI',system-ui,sans-serif;
-              background:{bg};
-              color:#e0e0e0;
-              min-height:100vh;
-              display:flex; flex-direction:column; align-items:center; justify-content:center;
-              padding:24px;
-            }}
-            .badge {{
-              display:inline-block; padding:6px 14px; border-radius:20px; font-size:12px;
-              background:rgba(0,255,136,0.1); color:#00ff88; border:1px solid rgba(0,255,136,0.3);
-            }}
-            .footer {{
-              margin-top:32px; font-size:11px; color:#555; text-align:center; line-height:1.6;
-            }}
-            .footer a {{ color:{primary}; text-decoration:none; }}
-            .footer a:hover {{ text-decoration:underline; }}
-          """
-
-          if template == "landing-page":
-              body_html = f"""
-              <div style="background:#111; border:1px solid #333; border-radius:16px; padding:48px 40px; max-width:580px; width:100%; text-align:center;">
-                <h1 style="background:linear-gradient(135deg,{primary},{secondary}); -webkit-background-clip:text;
-                    -webkit-text-fill-color:transparent; font-size:32px; margin-bottom:16px;">{name}</h1>
-                <p style="font-size:18px; color:#ccc; margin-bottom:28px; line-height:1.6;">{message}</p>
-                <div class="badge">Deployed via Zekt 🚀</div>
-                <p class="footer">Correlation: {correlation} &middot; {timestamp}<br>
-                  <a href="https://www.zekt.dev">Learn about Zekt &rarr;</a></p>
-              </div>"""
-
-          elif template == "status-badge":
-              body_html = f"""
-              <div style="background:#111; border:1px solid #333; border-radius:16px; padding:40px; max-width:480px; width:100%; text-align:center;">
-                <div style="font-size:48px; margin-bottom:12px;">✅</div>
-                <h1 style="font-size:22px; color:#fff; margin-bottom:4px;">{name}'s Service</h1>
-                <p style="font-size:16px; color:#00ff88; font-weight:600; margin-bottom:20px;">Operational</p>
-                <div style="background:#1a1a1a; border-radius:8px; padding:12px 16px; margin-bottom:20px;">
-                  <div style="height:8px; border-radius:4px; background:linear-gradient(90deg,{primary},{secondary}); width:100%;"></div>
-                  <p style="font-size:11px; color:#888; margin-top:8px;">Uptime: 99.97% &middot; Last checked: {timestamp}</p>
-                </div>
-                <p style="font-size:14px; color:#aaa; margin-bottom:20px;">{message}</p>
-                <div class="badge">Deployed via Zekt 🚀</div>
-                <p class="footer">Correlation: {correlation}<br>
-                  <a href="https://www.zekt.dev">Learn about Zekt &rarr;</a></p>
-              </div>"""
-
-          elif template == "team-card":
-              body_html = f"""
-              <div style="background:#111; border:1px solid #333; border-radius:16px; padding:40px; max-width:420px; width:100%; text-align:center;">
-                <div style="width:80px; height:80px; border-radius:50%; margin:0 auto 16px;
-                     background:linear-gradient(135deg,{primary},{secondary}); display:flex; align-items:center;
-                     justify-content:center; font-size:36px; color:#fff; font-weight:700;">
-                  {name[0].upper() if name else "?"}
-                </div>
-                <h1 style="font-size:24px; color:#fff; margin-bottom:8px;">{name}</h1>
-                <p style="font-size:14px; color:#aaa; margin-bottom:20px; line-height:1.5;">{message}</p>
-                <div style="border-top:1px solid #333; padding-top:16px; margin-top:16px;">
-                  <div class="badge">Deployed via Zekt 🚀</div>
-                </div>
-                <p class="footer">Correlation: {correlation} &middot; {timestamp}<br>
-                  <a href="https://www.zekt.dev">Learn about Zekt &rarr;</a></p>
-              </div>"""
-          else:
-              body_html = "<p>Unknown template</p>"
-
-          full_html = f"""<!DOCTYPE html>
-          <html lang="en"><head>
-          <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
-          <title>{name}'s Page &mdash; Deployed by Zekt</title>
-          <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
-          <style>{shared_styles}</style>
-          </head><body>{body_html}</body></html>"""
-
-          encoded = base64.b64encode(full_html.encode()).decode()
-
-          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-              f.write(f"html_b64={encoded}\n")
-
-          print(f"✅ Generated {len(full_html)} bytes of HTML ({template} / {theme})")
-          PYEOF
-        env:
-          TEMPLATE: ${{ inputs.zektDemoTemplate }}
-          NAME: ${{ inputs.zektDemoUserName }}
-          MESSAGE: ${{ inputs.zektDemoMessage }}
-          THEME: ${{ inputs.zektDemoTheme }}
-          CORRELATION: ${{ inputs.zektCorrelationId }}
-
-      - name: "Report: HTML generated"
-        run: |
-          DEMO_API="${{ vars.ZEKT_DEMO_API }}"
-          if [ -z "$DEMO_API" ]; then
-            echo "::warning::ZEKT_DEMO_API not set — skipping progress report"
-            exit 0
-          fi
-          HTTP_CODE=$(curl -s -o /tmp/curl_response.txt -w "%{http_code}" -X POST "${DEMO_API}/api/demo/progress" \
-            -H "Content-Type: application/json" \
-            -H "Authorization: Bearer ${ZEKT_OIDC_TOKEN}" \
-            -d '{
-              "correlationId": "${{ inputs.zektCorrelationId }}",
-              "workflow": "provider",
-              "step": 3,
-              "totalSteps": 5,
-              "status": "in_progress",
-              "message": "HTML page generated ✅"
-            }') || HTTP_CODE="000"
-          echo "📡 Progress report: HTTP $HTTP_CODE"
-          cat /tmp/curl_response.txt 2>/dev/null && echo
-          if [ "$HTTP_CODE" != "200" ]; then
-            echo "::warning::Progress report failed with HTTP $HTTP_CODE"
-          fi
-
-      # ── Step 4: Dispatch to consumer via zekt-action ──────────────────
-      - name: "Step 4: Dispatch to consumer via Zekt"
-        uses: zekt-dev-org/zekt-action@v2.1.0
+      - name: "Step 4: Send one event to Zekt"
+        uses: zekt-dev-org/zekt-action@v3.9.4
         with:
           event-type: ship-it-demo
-          payload: |
-            {
-              "html_b64": "${{ steps.generate.outputs.html_b64 }}",
-              "correlationId": "${{ inputs.zektCorrelationId }}",
-              "template": "${{ inputs.zektDemoTemplate }}",
-              "userName": "${{ inputs.zektDemoUserName }}",
-              "theme": "${{ inputs.zektDemoTheme }}"
-            }
+          payload: ${{ steps.page.outputs.payload }}
+          zekt-api-url: ${{ vars.ZEKT_API_URL || 'https://api.zekt.dev' }}
 
-      - name: "Report: Dispatched to consumer"
-        run: |
-          DEMO_API="${{ vars.ZEKT_DEMO_API }}"
-          if [ -z "$DEMO_API" ]; then
-            echo "::warning::ZEKT_DEMO_API not set — skipping progress report"
-            exit 0
-          fi
-          HTTP_CODE=$(curl -s -o /tmp/curl_response.txt -w "%{http_code}" -X POST "${DEMO_API}/api/demo/progress" \
-            -H "Content-Type: application/json" \
-            -H "Authorization: Bearer ${ZEKT_OIDC_TOKEN}" \
-            -d '{
-              "correlationId": "${{ inputs.zektCorrelationId }}",
-              "workflow": "provider",
-              "step": 4,
-              "totalSteps": 5,
-              "status": "in_progress",
-              "message": "Page dispatched to consumer via Zekt ✅"
-            }') || HTTP_CODE="000"
-          echo "📡 Progress report: HTTP $HTTP_CODE"
-          cat /tmp/curl_response.txt 2>/dev/null && echo
-          if [ "$HTTP_CODE" != "200" ]; then
-            echo "::warning::Progress report failed with HTTP $HTTP_CODE"
-          fi
+      - name: "Report step 4"
+        run: node .github/scripts/report-progress.mjs 4 in_progress "Sent the event to Zekt"
 
-      # ── Step 5: Complete ──────────────────────────────────────────────
-      - name: "Step 5: Build complete"
-        run: |
-          DEMO_API="${{ vars.ZEKT_DEMO_API }}"
-          if [ -z "$DEMO_API" ]; then
-            echo "::warning::ZEKT_DEMO_API not set — skipping progress report"
-            exit 0
-          fi
-          HTTP_CODE=$(curl -s -o /tmp/curl_response.txt -w "%{http_code}" -X POST "${DEMO_API}/api/demo/progress" \
-            -H "Content-Type: application/json" \
-            -H "Authorization: Bearer ${ZEKT_OIDC_TOKEN}" \
-            -d '{
-              "correlationId": "${{ inputs.zektCorrelationId }}",
-              "workflow": "provider",
-              "step": 5,
-              "totalSteps": 5,
-              "status": "completed",
-              "message": "Page built and dispatched to consumer ✅"
-            }') || HTTP_CODE="000"
-          echo "📡 Progress report: HTTP $HTTP_CODE"
-          cat /tmp/curl_response.txt 2>/dev/null && echo
-          if [ "$HTTP_CODE" != "200" ]; then
-            echo "::warning::Progress report failed with HTTP $HTTP_CODE"
-          fi
+      - name: "Step 5: Finished"
+        run: node .github/scripts/report-progress.mjs 5 completed "Finished. This repository's part is done"
+
+      - name: Report a failure
+        if: failure() || cancelled()
+        run: node .github/scripts/report-progress.mjs next failed "${FAILURE_REASON:-This workflow stopped before it finished. Its run says why.}"
